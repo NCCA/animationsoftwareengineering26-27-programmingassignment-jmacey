@@ -159,6 +159,17 @@ class Lattice:
     def selected(self) -> list[ControlPoint]:
         return [cp for cp in self._cvs if cp.selected]
 
+
+    def selected_center(self) -> Vec3 | None :
+        selected = self.selected
+        if not selected :
+            return None 
+        center = Vec3(0.0,0.0,0.0)
+        for cp in selected :
+            center += cp.pos
+        return center * (1.0 / len(selected))
+        
+
     def select_all(self):
         for cp in self._cvs:
             if not cp.selected:

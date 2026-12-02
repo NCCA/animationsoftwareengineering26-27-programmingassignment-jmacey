@@ -15,15 +15,17 @@ import traceback
 from pathlib import Path
 
 import OpenGL.GL as gl
-from ffd_obj import FFDObj
-from lattice import Lattice
 from ncca.ngl import Mat4, Prims, Transform, Vec3, Vec3Array, logger, look_at, perspective
 from ncca.ngl.opengl import DefaultShader, IndexVertexData, OpenGLMesh, Primitives, ShaderLib, VAOFactory, VAOType
-from picking import PickBuffer, colour_to_float, colours_in_pixels, nearest_colour, pick_region
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtOpenGL import QOpenGLWindow
 from PySide6.QtWidgets import QApplication
+
+from ffd_obj import FFDObj
+from lattice import Lattice
+from manipulator import Manipulator
+from picking import PickBuffer, colour_to_float, colours_in_pixels, nearest_colour, pick_region
 
 # half size of the block read around the cursor for a single click pick
 PICK_RADIUS = 3
@@ -71,6 +73,8 @@ class MainWindow(QOpenGLWindow):
         self.pick_buffer: PickBuffer | None = None
         self.press_pos = None  # where the left button went down
         self.current_pos = None  # where the mouse is now during a left drag
+        self.manipulator = Manipulator()
+        self.dragging: bool = False
 
     def initializeGL(self) -> None:
         """
@@ -94,6 +98,7 @@ class MainWindow(QOpenGLWindow):
         self.mesh_opengl = OpenGLMesh(self.obj)
         self.mesh_opengl.upload()
         self.pick_buffer = PickBuffer()
+        Manipulator.create_geometry()
 
     def _build_vao(self):
         verts = Vec3Array(self.lattice.control_points)
@@ -104,20 +109,19 @@ class MainWindow(QOpenGLWindow):
             )
             self.vao.set_data(data)
             self.vao.set_vertex_attribute_pointer(0, 3, gl.GL_FLOAT, 0, 0)
-            print("VAO created")
 
     def _lattice_changed(self):
         self.obj.bind(self.lattice)
         self._build_vao()
 
-        profiler = cProfile.Profile()
-        profiler.enable()
+        # profiler = cProfile.Profile()
+        # profiler.enable()
         self.obj.deform(self.lattice)
-        profiler.disable()
-        with open("stats.txt", "w") as stream:
-            stats = pstats.Stats(profiler, stream=stream)
-            stats.sort_stats("cumulative")
-            stats.print_stats()
+        # profiler.disable()
+        # with open("stats.txt", "w") as stream:
+        #     stats = pstats.Stats(profiler, stream=stream)
+        #     stats.sort_stats("cumulative")
+        #     stats.print_stats()
 
         self.mesh_opengl.upload(force=True)
 
@@ -150,6 +154,18 @@ class MainWindow(QOpenGLWindow):
         ShaderLib.set_uniform("MVP", mvp)
         ShaderLib.set_uniform("Colour", 0.6, 0.6, 0.6, 1.0)
         self.mesh_opengl.draw()
+        self._draw_manipulator()
+
+    def _update_manipulator(self) -> bool:
+        center = self.lattice.selected_center()
+        if center is None:
+            return False
+        self.manipulator.position = center
+        return True
+
+    def _draw_manipulator(self) -> None:
+        if self._update_manipulator():
+            self.manipulator.draw(self.mouse_global_tx, self.view, self.project)
 
     def _move_selected(self, delta: Vec3) -> None:
         """Move all the selected control points and re-deform the mesh."""
@@ -168,18 +184,40 @@ class MainWindow(QOpenGLWindow):
             ShaderLib.use(DefaultShader.COLOUR)
             tx = Transform()
             tx.set_scale(0.05, 0.05, 0.05)
+
             for cvs in self.lattice:
                 pos = cvs.pos
                 tx.set_position(pos.x, pos.y, pos.z)
                 ShaderLib.set_uniform("MVP", self.project @ self.view @ self.mouse_global_tx @ tx.matrix())
                 ShaderLib.set_uniform("Colour", *colour_to_float(cvs.colour_id))
                 Primitives.draw(Prims.CUBE)
+            if self._update_manipulator():
+                self.manipulator.draw_pick(self.mouse_global_tx, self.view, self.project)
 
     def _end_pick(self) -> None:
         """Put the GL state back how paintGL expects it."""
         gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self.defaultFramebufferObject())
         gl.glEnable(gl.GL_MULTISAMPLE)
         gl.glClearColor(0.4, 0.4, 0.4, 1.0)
+
+    def _pick_handle(self, x: float, y: float) -> None:
+        if not self.lattice.selected:
+            return None
+        region = pick_region(
+            x - PICK_RADIUS,
+            y - PICK_RADIUS,
+            x + PICK_RADIUS,
+            y + PICK_RADIUS,
+            self.window_width,
+            self.window_height,
+            self.devicePixelRatio(),
+        )
+        if region is None:
+            return
+        self._render_pick_buffer()
+        handle = Manipulator.handle_in_pixels(self.pick_buffer.read(*region))
+        self._end_pick()
+        return handle
 
     def _pick_point(self, x: float, y: float) -> None:
         """Toggle the selection of the control point under the cursor.
@@ -295,6 +333,11 @@ class MainWindow(QOpenGLWindow):
                 The QMouseEvent object containing the new mouse position.
         """
         # Rotate the scene if the left mouse button is pressed
+        if self.dragging:
+            position = event.position()
+            dpr = self.devicePixelRatio()
+            self._move_selected(self.manipulator.drag(position.x() * dpr, position.y() * dpr))
+            self.update()
         if self.rotate and event.buttons() == Qt.LeftButton:
             position = event.position()
             diff_x = position.x() - self.original_x_rotation
@@ -327,6 +370,22 @@ class MainWindow(QOpenGLWindow):
         position = event.position()
         # Left button initiates rotation
         if event.button() == Qt.LeftButton:
+            handle = self._pick_handle(position.x(), position.y())
+            if handle is not None:
+                dpr = self.devicePixelRatio()
+                self.manipulator.start_drag(
+                    handle,
+                    position.x() * dpr,
+                    position.y() * dpr,
+                    self.mouse_global_tx,
+                    self.view,
+                    self.project,
+                    self.window_width,
+                    self.window_height,
+                )
+                self.dragging = True
+                self.update()
+                return
             self.press_pos = position
             self.original_x_rotation = position.x()
             self.original_y_rotation = position.y()
@@ -347,10 +406,15 @@ class MainWindow(QOpenGLWindow):
                 The QMouseEvent object.
         """
         # Stop rotating when the left button is released
-        if event.button() == Qt.LeftButton:
+        if event.button() == Qt.LeftButton and self.dragging:
+            self.dragging = False
+            self.manipulator.end_drag()
+
+        elif event.button() == Qt.LeftButton:
             self._pick_point(self.press_pos.x(), self.press_pos.y())
             self.rotate = False
             self.press_pos = None
+
         # Stop translating when the right button is released
         elif event.button() == Qt.RightButton:
             self.translate = False

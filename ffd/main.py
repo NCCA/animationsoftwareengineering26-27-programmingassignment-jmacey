@@ -65,7 +65,7 @@ class MainWindow(QOpenGLWindow):
         self.ZOOM: float = 0.1  # Sensitivity for zooming
         self.obj = FFDObj("Helix.obj")
 
-        self.lattice: Lattice = Lattice((6, 4, 3), self.obj.bbox_min, self.obj.bbox_max)
+        self.lattice: Lattice = Lattice((6, 6, 6), self.obj.bbox_min, self.obj.bbox_max)
         self.obj.bind(self.lattice)
         # It looks from (0, 1, 4) towards (0, 0, 0) with the 'up' direction along the Y-axis.
         self.view = look_at(self.obj.bbox_max * 2.0, self.obj.bbox_min - self.obj.bbox_max, Vec3(0, 1, 0))
@@ -114,15 +114,8 @@ class MainWindow(QOpenGLWindow):
         # the stu cords only depend on the rest lattice so bind is done once in __init__
         self._update_buffer(self.vao.get_buffer_id(), self.lattice.points)
 
-        # profiler = cProfile.Profile()
-        # profiler.enable()
         self.obj.deform(self.lattice)
         self._update_buffer(self.mesh_opengl.vao.get_buffer_id(), self.obj.vertex_data)
-        # profiler.disable()
-        # with open("stats.txt", "w") as stream:
-        #     stats = pstats.Stats(profiler, stream=stream)
-        #     stats.sort_stats("cumulative")
-        #     stats.print_stats()
 
     def _update_buffer(self, buffer_id: int, data) -> None:
         """

@@ -15,16 +15,17 @@ import traceback
 from pathlib import Path
 
 import OpenGL.GL as gl
-from ffd_obj import FFDObj
-from lattice import Lattice
-from manipulator import Manipulator
-from ncca.ngl import Mat4, Prims, Transform, Vec3, Vec3Array, logger, look_at, perspective
+from ncca.ngl import Mat4, Prims, Transform, Vec3, logger, look_at, perspective
 from ncca.ngl.opengl import DefaultShader, IndexVertexData, OpenGLMesh, Primitives, ShaderLib, VAOFactory, VAOType
-from picking import PickBuffer, colour_to_float, colours_in_pixels, nearest_colour, pick_region
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtOpenGL import QOpenGLWindow
 from PySide6.QtWidgets import QApplication
+
+from ffd_obj import FFDObj
+from lattice import Lattice
+from manipulator import Manipulator
+from picking import PickBuffer, colour_to_float, colours_in_pixels, nearest_colour, pick_region
 
 # half size of the block read around the cursor for a single click pick
 PICK_RADIUS = 3
@@ -62,9 +63,9 @@ class MainWindow(QOpenGLWindow):
         self.original_y_pos: int = 0  # Initial Y position of the mouse when a translation starts
         self.INCREMENT: float = 0.01  # Sensitivity for translation
         self.ZOOM: float = 0.1  # Sensitivity for zooming
-        self.obj = FFDObj("unit_sphere.obj")  # "Helix.obj")
+        self.obj = FFDObj("Helix.obj")
 
-        self.lattice: Lattice = Lattice((3, 3, 3), self.obj.bbox_min, self.obj.bbox_max)
+        self.lattice: Lattice = Lattice((6, 4, 3), self.obj.bbox_min, self.obj.bbox_max)
         self.obj.bind(self.lattice)
         # It looks from (0, 1, 4) towards (0, 0, 0) with the 'up' direction along the Y-axis.
         self.view = look_at(self.obj.bbox_max * 2.0, self.obj.bbox_min - self.obj.bbox_max, Vec3(0, 1, 0))
@@ -100,22 +101,38 @@ class MainWindow(QOpenGLWindow):
         Manipulator.create_geometry()
 
     def _build_vao(self):
-        verts = Vec3Array(self.lattice.control_points)
-        indices = [index for edge in self.lattice.edges() for index in edge]
+        """Create the lattice line VAO, the edges never change so this is only done once."""
+        indices = self.lattice.edges().ravel()
         with self.vao:
             data = IndexVertexData(
-                data=verts.to_list(), size=len(indices), indices=indices, index_type=gl.GL_UNSIGNED_SHORT
+                data=self.lattice.points, size=len(indices), indices=indices, index_type=gl.GL_UNSIGNED_SHORT
             )
             self.vao.set_data(data)
             self.vao.set_vertex_attribute_pointer(0, 3, gl.GL_FLOAT, 0, 0)
 
     def _lattice_changed(self):
-        self.obj.bind(self.lattice)
-        self._build_vao()
+        # the stu cords only depend on the rest lattice so bind is done once in __init__
+        self._update_buffer(self.vao.get_buffer_id(), self.lattice.points)
 
+        # profiler = cProfile.Profile()
+        # profiler.enable()
         self.obj.deform(self.lattice)
+        self._update_buffer(self.mesh_opengl.vao.get_buffer_id(), self.obj.vertex_data)
+        # profiler.disable()
+        # with open("stats.txt", "w") as stream:
+        #     stats = pstats.Stats(profiler, stream=stream)
+        #     stats.sort_stats("cumulative")
+        #     stats.print_stats()
 
-        self.mesh_opengl.upload(force=True)
+    def _update_buffer(self, buffer_id: int, data) -> None:
+        """
+        Copy new data into a buffer we already have on the GPU, this is much cheaper than
+        making a new VAO as long as the data is the same size as the original.
+        """
+        self.makeCurrent()
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, buffer_id)
+        gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, data.nbytes, data)
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
 
     def paintGL(self) -> None:
         """
@@ -161,12 +178,8 @@ class MainWindow(QOpenGLWindow):
 
     def _move_selected(self, delta: Vec3) -> None:
         """Move all the selected control points and re-deform the mesh."""
-        selected = self.lattice.selected
-        if not selected:
-            return
-        for cp in selected:
-            cp.move(delta)
-        self._lattice_changed()
+        if self.lattice.move_selected(delta):
+            self._lattice_changed()
 
     def _render_pick_buffer(self) -> None:
         self.makeCurrent()
@@ -176,11 +189,12 @@ class MainWindow(QOpenGLWindow):
             ShaderLib.use(DefaultShader.COLOUR)
             tx = Transform()
             tx.set_scale(0.05, 0.05, 0.05)
-
+            # this is the same for every control point so only work it out once
+            vp = self.project @ self.view @ self.mouse_global_tx
             for cvs in self.lattice:
                 pos = cvs.pos
                 tx.set_position(pos.x, pos.y, pos.z)
-                ShaderLib.set_uniform("MVP", self.project @ self.view @ self.mouse_global_tx @ tx.matrix())
+                ShaderLib.set_uniform("MVP", vp @ tx.matrix())
                 ShaderLib.set_uniform("Colour", *colour_to_float(cvs.colour_id))
                 Primitives.draw(Prims.CUBE)
             if self._update_manipulator():
@@ -238,10 +252,12 @@ class MainWindow(QOpenGLWindow):
         gl.glPolygonMode(gl.GL_FRONT_AND_BACK, gl.GL_FILL)
         tx = Transform()
         tx.set_scale(0.05, 0.05, 0.05)
+        # this is the same for every control point so only work it out once
+        vp = self.project @ self.view @ self.mouse_global_tx
         for cvs in self.lattice:
             pos = cvs.pos
             tx.set_position(pos.x, pos.y, pos.z)
-            mvp = self.project @ self.view @ self.mouse_global_tx @ tx.matrix()
+            mvp = vp @ tx.matrix()
             ShaderLib.set_uniform("MVP", mvp)
             if cvs.selected:
                 ShaderLib.set_uniform("Colour", 1.0, 0.0, 0.0, 0.0)

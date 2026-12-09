@@ -10,11 +10,10 @@ Notes :
 
 """
 
-from math import comb
-
-from bernstein import bernstein
+import numpy as np
+from bernstein import bernstein_array
 from colour_generator import RGB, colour_generator
-from ncca.ngl import Mat3, Vec3
+from ncca.ngl import Vec3
 
 colour_generator.reserve((255, 0, 0))
 colour_generator.reserve((0, 255, 0))
@@ -25,17 +24,22 @@ class ControlPoint:
     """Single Control Point for the Lattice.
     Args :
         pos : initial position of the CP : Vec3
+        pos_store : optional (3,) numpy array to keep the position in
+        selected_store : optional (1,) bool numpy array to keep the selection in
 
     Attributes :
         pos : Vec3 the current cp position
         selected : bool if the cp is active
     """
 
-    def __init__(self, pos: Vec3):
+    def __init__(self, pos: Vec3, pos_store: np.ndarray | None = None, selected_store: np.ndarray | None = None):
         if not isinstance(pos, Vec3):
             raise ValueError("need Vec3 only")
-        self._pos = pos
-        self._selected = False
+        # The Lattice passes in views into its own numpy arrays so moving or selecting a cp
+        # changes the lattice data directly, on its own a cp just makes small arrays.
+        self._pos = np.zeros(3, dtype=np.float32) if pos_store is None else pos_store
+        self._pos[:] = pos.to_numpy()
+        self._selected = np.zeros(1, dtype=bool) if selected_store is None else selected_store
         self._colour_id = colour_generator.get_next_colour_id()
 
     @property
@@ -44,18 +48,18 @@ class ControlPoint:
 
     @property
     def pos(self) -> Vec3:
-        return self._pos
+        return Vec3(*self._pos)
 
     @property
     def selected(self) -> bool:
-        return self._selected
+        return bool(self._selected[0])
 
     def toggle_selected(self) -> None:
         """toggle if the control point is selected"""
-        self._selected ^= True
+        self._selected[0] = not self._selected[0]
 
     def move(self, delta: Vec3):
-        self._pos += delta
+        self._pos += delta.to_numpy()
 
 
 class Lattice:
@@ -81,8 +85,16 @@ class Lattice:
         self._t = Vec3(0.0, extent.y, 0.0)
         self._u = Vec3(0.0, 0.0, extent.z)
         self._volume = float(self._t.cross(self._u).dot(self._s))
+        self._embed_matrix = self._build_embed_matrix()
+        # (N, 3) rest positions, the live positions and a selection mask, all in index() order
         self._rest = self._build_grid()
-        self._cvs = [ControlPoint(p.copy()) for p in self._rest]
+        self._points = self._rest.copy()
+        self._selected = np.zeros(len(self._rest), dtype=bool)
+        # each cp gets a view of its row so cp.move() writes straight into self._points
+        self._cvs = [
+            ControlPoint(Vec3(*p), self._points[i], self._selected[i : i + 1]) for i, p in enumerate(self._rest)
+        ]
+        self._edges = self._build_edges()
         # reverse lookup so a picked colour gives us the control point back
         self._by_colour = {cp.colour_id: cp for cp in self._cvs}
 
@@ -95,8 +107,9 @@ class Lattice:
         return tuple(self._cvs)
 
     @property
-    def control_points(self) -> tuple[Vec3, ...]:
-        return tuple(cp.pos for cp in self._cvs)
+    def points(self) -> np.ndarray:
+        """The live (N, 3) float32 control point positions, change them via the cvs or move_selected."""
+        return self._points
 
     @property
     def origin(self) -> Vec3:
@@ -127,17 +140,20 @@ class Lattice:
         """Return the control point drawn with this picking colour, or None."""
         return self._by_colour.get(tuple(colour))
 
-    def _build_grid(self) -> list[Vec3]:
+    def _build_grid(self) -> np.ndarray:
         """
-        Evenly spaced points X0  + i/(l-1)S + j/(m-1) T + k/(n-1) U
+        Evenly spaced points X0  + i/(l-1)S + j/(m-1) T + k/(n-1) U as an (N, 3) array
         """
         l, m, n = self._shape
-        return [
-            self._origin + self._s * (i / (l - 1)) + self._t * (j / (m - 1)) + self._u * (k / (n - 1))
-            for i in range(l)
-            for j in range(m)
-            for k in range(n)
-        ]
+        # indexing="ij" keeps k changing fastest so row (i * m + j) * n + k matches index()
+        i, j, k = np.meshgrid(np.linspace(0, 1, l), np.linspace(0, 1, m), np.linspace(0, 1, n), indexing="ij")
+        grid = (
+            self._origin.to_numpy()
+            + i[..., None] * self._s.to_numpy()
+            + j[..., None] * self._t.to_numpy()
+            + k[..., None] * self._u.to_numpy()
+        )
+        return grid.reshape(-1, 3).astype(np.float32)
 
     def __len__(self) -> int:
         return len(self._cvs)
@@ -157,68 +173,80 @@ class Lattice:
 
     @property
     def selected(self) -> list[ControlPoint]:
-        return [cp for cp in self._cvs if cp.selected]
+        return [self._cvs[i] for i in np.flatnonzero(self._selected)]
 
+    def selected_center(self) -> Vec3 | None:
+        if not self._selected.any():
+            return None
+        return Vec3(*self._points[self._selected].mean(axis=0))
 
-    def selected_center(self) -> Vec3 | None :
-        selected = self.selected
-        if not selected :
-            return None 
-        center = Vec3(0.0,0.0,0.0)
-        for cp in selected :
-            center += cp.pos
-        return center * (1.0 / len(selected))
-        
+    def move_selected(self, delta: Vec3) -> bool:
+        """Move every selected control point by delta, returns False if nothing is selected."""
+        if not self._selected.any():
+            return False
+        self._points[self._selected] += delta.to_numpy()
+        return True
 
     def select_all(self):
-        for cp in self._cvs:
-            if not cp.selected:
-                cp.toggle_selected()
+        self._selected[:] = True
 
     def deselect_all(self):
-        for cp in self._cvs:
-            if cp.selected:
-                cp.toggle_selected()
+        self._selected[:] = False
 
-    def edges(self) -> list[int, int]:
+    def _build_edges(self) -> np.ndarray:
+        """(E, 2) pairs of cv indices joined by a lattice line, these only depend on the shape."""
         l, m, n = self._shape
-        edges = []
-        for i in range(l):
-            for j in range(m):
-                for k in range(n):
-                    if i + 1 < l:
-                        edges.append((self.index(i, j, k), self.index(i + 1, j, k)))
-                    if j + 1 < m:
-                        edges.append((self.index(i, j, k), self.index(i, j + 1, k)))
-                    if k + 1 < n:
-                        edges.append((self.index(i, j, k), self.index(i, j, k + 1)))
+        index = np.arange(l * m * n).reshape(l, m, n)
+        # neighbours along i, j and k are found by slicing the index grid one step apart
+        pairs = (
+            (index[:-1, :, :], index[1:, :, :]),
+            (index[:, :-1, :], index[:, 1:, :]),
+            (index[:, :, :-1], index[:, :, 1:]),
+        )
+        return np.concatenate([np.column_stack((a.ravel(), b.ravel())) for a, b in pairs])
 
-        return edges
+    def edges(self) -> np.ndarray:
+        return self._edges
 
-    def embed(self, point: Vec3) -> Vec3:
+    def _build_embed_matrix(self) -> np.ndarray:
         """
-        Find the local (s,t,u) cords of the world space point (see Sederberg and Parry paper)
+        The 3x3 matrix M so that stu = (point - origin) @ M (see Sederberg and Parry paper).
+        Each column is one of the TxU / (TxU . S) terms, they only depend on the lattice
+        edges so we work them out once here rather than for every vertex.
+        """
+        s = self._s.to_numpy()
+        t = self._t.to_numpy()
+        u = self._u.to_numpy()
+        tu = np.cross(t, u)
+        su = np.cross(s, u)
+        st = np.cross(s, t)
+        return np.column_stack((tu / tu.dot(s), su / su.dot(t), st / st.dot(u)))
+
+    def embed(self, points: np.ndarray) -> np.ndarray:
+        """
+        Find the local (s,t,u) cords of an (V, 3) array of world space points.
         This is the bit where the Maths comes into play see the notebook section Embedding the object for details.
         """
-        offset = point - self._origin
-        tu = self._t.cross(self._u)
-        su = self._s.cross(self._u)
-        st = self._s.cross(self._t)
-        return Vec3(
-            tu.dot(offset) / tu.dot(self._s), su.dot(offset) / su.dot(self._t), st.dot(offset) / st.dot(self._u)
-        )
+        return (np.asarray(points, dtype=np.float32) - self._origin.to_numpy()) @ self._embed_matrix
 
-    def evaluate(self, stu: Vec3) -> Vec3:
+    def weights(self, stu: np.ndarray) -> np.ndarray:
         """
-        This calcualtes the deformed position based on the embeding
+        Build the (V, N) table of how much each control point pulls on each vertex.
+
+        The weight of cp (i,j,k) on a vertex is Bi(s) * Bj(t) * Bk(u), this only depends on
+        the stu cords so it can be worked out once at bind time.
         """
         l, m, n = self._shape
-        bs = bernstein(l - 1, stu.x)
-        bt = bernstein(m - 1, stu.y)
-        bu = bernstein(n - 1, stu.z)
-        result = Vec3()
-        for i in range(l):
-            for j in range(m):
-                for k in range(n):
-                    result += self[i, j, k].pos * (bs[i] * bt[j] * bu[k])
-        return result
+        bs = bernstein_array(l - 1, stu[:, 0])  # (V, l)
+        bt = bernstein_array(m - 1, stu[:, 1])  # (V, m)
+        bu = bernstein_array(n - 1, stu[:, 2])  # (V, n)
+        # outer product per vertex gives (V, l, m, n), flattening ijk gives the same order as index()
+        table = np.einsum("vi,vj,vk->vijk", bs, bt, bu)
+        return table.reshape(len(stu), -1).astype(np.float32)
+
+    def evaluate(self, weights: np.ndarray) -> np.ndarray:
+        """
+        This calculates the deformed positions, (V, N) weights @ (N, 3) points gives (V, 3).
+        It is the same triple sum as the paper, just done for every vertex in one go.
+        """
+        return weights @ self._points

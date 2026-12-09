@@ -15,17 +15,16 @@ import traceback
 from pathlib import Path
 
 import OpenGL.GL as gl
+from ffd_obj import FFDObj
+from lattice import Lattice
+from manipulator import Manipulator
 from ncca.ngl import Mat4, Prims, Transform, Vec3, Vec3Array, logger, look_at, perspective
 from ncca.ngl.opengl import DefaultShader, IndexVertexData, OpenGLMesh, Primitives, ShaderLib, VAOFactory, VAOType
+from picking import PickBuffer, colour_to_float, colours_in_pixels, nearest_colour, pick_region
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtOpenGL import QOpenGLWindow
 from PySide6.QtWidgets import QApplication
-
-from ffd_obj import FFDObj
-from lattice import Lattice
-from manipulator import Manipulator
-from picking import PickBuffer, colour_to_float, colours_in_pixels, nearest_colour, pick_region
 
 # half size of the block read around the cursor for a single click pick
 PICK_RADIUS = 3
@@ -114,14 +113,7 @@ class MainWindow(QOpenGLWindow):
         self.obj.bind(self.lattice)
         self._build_vao()
 
-        # profiler = cProfile.Profile()
-        # profiler.enable()
         self.obj.deform(self.lattice)
-        # profiler.disable()
-        # with open("stats.txt", "w") as stream:
-        #     stats = pstats.Stats(profiler, stream=stream)
-        #     stats.sort_stats("cumulative")
-        #     stats.print_stats()
 
         self.mesh_opengl.upload(force=True)
 

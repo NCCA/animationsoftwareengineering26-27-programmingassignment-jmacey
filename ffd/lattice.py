@@ -11,9 +11,10 @@ Notes :
 """
 
 import numpy as np
+from ncca.ngl import Vec3
+
 from bernstein import bernstein_array
 from colour_generator import RGB, colour_generator
-from ncca.ngl import Vec3
 
 colour_generator.reserve((255, 0, 0))
 colour_generator.reserve((0, 255, 0))
@@ -49,6 +50,10 @@ class ControlPoint:
     @property
     def pos(self) -> Vec3:
         return Vec3(*self._pos)
+
+    @pos.setter
+    def pos(self, value: Vec3):
+        self._pos = value.to_numpy()
 
     @property
     def selected(self) -> bool:

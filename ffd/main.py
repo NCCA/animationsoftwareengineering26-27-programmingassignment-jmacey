@@ -21,6 +21,8 @@ from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
 
+from animation_control import AnimationControl
+from AnimationData import AnimationData
 from FFDWidget import FFDWidget
 from ui_loader import load_ui
 
@@ -31,8 +33,11 @@ class MainWindow(QMainWindow):
         load_ui("main_window.ui", self)
         self.ffd = FFDWidget(self)
         self.main_grid_layout.addWidget(self.ffd, 0, 0)
-        self._connect_signals_and_slots()
         self.current_mesh = None
+        self.control = AnimationControl(loop=True)
+        self.animation_data = AnimationData(self.control.start, self.control.end)
+        self.main_grid_layout.addWidget(self.control, 1, 0)
+        self._connect_signals_and_slots()
 
     def _connect_signals_and_slots(self):
         self.load_mesh.clicked.connect(self._load_mesh)
@@ -41,6 +46,45 @@ class MainWindow(QMainWindow):
         self.n_divisions.valueChanged.connect(self._reset_mesh)
         self.select_all.clicked.connect(self.ffd.select_all)
         self.select_none.clicked.connect(self.ffd.deselect_all)
+        self.key_all.clicked.connect(self._key_all)
+        self.key_selected.clicked.connect(self._key_selected)
+        self.save_animation.clicked.connect(self._save_animation)
+        self.control.keyReached.connect(self._update_keys)
+
+    def _key_all(self):
+        self.control.set_key()
+        keys = []
+        for i, cp in enumerate(self.ffd.lattice.cvs):
+            keys.append({i: cp.pos})
+        self.animation_data.set_key(self.control.frame, keys)
+
+    def _key_selected(self):
+        self.control.set_key()
+        keys = []
+        for i, cp in enumerate(self.ffd.lattice.cvs):
+            if cp.selected:
+                keys.append({i: cp.pos})
+        self.animation_data.set_key(self.control.frame, keys)
+
+    def _update_keys(self):
+        keys = self.animation_data.keys[self.control.frame]
+
+        for entry in keys:
+            for index, position in entry.items():
+                self.ffd.lattice.cvs[index].pos = position
+        self.ffd._lattice_changed()
+        self.ffd.update()
+
+    def _save_animation(self):
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Animation",
+            "",  # start directory
+            "Json files (*.json);;All files (*)",
+            "Json files (*.json)",
+        )
+        if selected:
+            self.animation_data.save(selected)
 
     def _load_mesh(self):
         selected, _ = QFileDialog.getOpenFileName(

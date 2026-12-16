@@ -53,7 +53,7 @@ class ControlPoint:
 
     @pos.setter
     def pos(self, value: Vec3):
-        self._pos = value.to_numpy()
+        self._pos[:] = value.to_numpy()
 
     @property
     def selected(self) -> bool:

@@ -32,17 +32,34 @@ class MainWindow(QMainWindow):
         self.ffd = FFDWidget(self)
         self.main_grid_layout.addWidget(self.ffd, 0, 0)
         self._connect_signals_and_slots()
+        self.current_mesh = None
 
     def _connect_signals_and_slots(self):
         self.load_mesh.clicked.connect(self._load_mesh)
+        self.u_divisions.valueChanged.connect(self._reset_mesh)
+        self.v_divisions.valueChanged.connect(self._reset_mesh)
+        self.n_divisions.valueChanged.connect(self._reset_mesh)
+        self.select_all.clicked.connect(self.ffd.select_all)
+        self.select_none.clicked.connect(self.ffd.deselect_all)
 
     def _load_mesh(self):
-        selected, _ = QFileDialog.getOpenFileName(self, "load obj mesh", selectedFilter="(*.obj)")
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            "load obj mesh",
+            "",  # start directory
+            "OBJ files (*.obj);;All files (*)",
+            "OBJ files (*.obj)",
+        )
         if selected:
+            self.current_mesh = selected
+            self._reset_mesh()
+
+    def _reset_mesh(self):
+        if self.current_mesh:
             u = self.u_divisions.value()
             v = self.v_divisions.value()
             n = self.n_divisions.value()
-            self.ffd.load_mesh_and_lattice(selected, u, v, n)
+            self.ffd.load_mesh_and_lattice(self.current_mesh, u, v, n)
 
 
 class DebugApplication(QApplication):

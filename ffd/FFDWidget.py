@@ -17,7 +17,7 @@ from pathlib import Path
 import OpenGL.GL as gl
 from ncca.ngl import Mat4, Prims, Transform, Vec3, logger, look_at, perspective
 from ncca.ngl.opengl import DefaultShader, IndexVertexData, OpenGLMesh, Primitives, ShaderLib, VAOFactory, VAOType
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication
@@ -76,6 +76,18 @@ class FFDWidget(QOpenGLWidget):
         self.dragging: bool = False
         self.ffd_created = False
 
+    @Slot()
+    def select_all(self):
+        if self.lattice:
+            self.lattice.select_all()
+            self.update()
+
+    @Slot()
+    def deselect_all(self):
+        if self.lattice:
+            self.lattice.deselect_all()
+            self.update()
+
     def load_mesh_and_lattice(self, mesh_path, u, v, n):
         self.obj = FFDObj(mesh_path)
         self.lattice = Lattice((u, v, n), self.obj.bbox_min, self.obj.bbox_max)
@@ -85,6 +97,7 @@ class FFDWidget(QOpenGLWidget):
         self.view = look_at(self.obj.bbox_max * 2.0, self.obj.bbox_min - self.obj.bbox_max, Vec3(0, 1, 0))
         self._build_vao()
         self.ffd_created = True
+        self.update()
 
     def initializeGL(self) -> None:
         """
